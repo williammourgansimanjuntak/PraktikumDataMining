@@ -1,0 +1,193 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.tree import DecisionTreeClassifier, plot_tree
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
+
+# ----------------------------------------------------------------------------
+# KONFIGURASI HALAMAN
+# ----------------------------------------------------------------------------
+st.set_page_config(page_title="Analisis Prestasi Siswa", layout="wide")
+
+st.title("📊 Analisis Prestasi Siswa Dalam Ujian")
+st.caption("Prediksi Lulus / Tidak Lulus menggunakan Decision Tree")
+
+# ----------------------------------------------------------------------------
+# 1. UPLOAD DATA
+# ----------------------------------------------------------------------------
+st.header("1. Upload Data")
+file = st.file_uploader("Upload file CSV data siswa", type=["csv"])
+
+if file is None:
+    st.info("Silakan upload file CSV untuk memulai analisis.")
+    st.stop()
+
+df = pd.read_csv(file)
+st.write(f"Jumlah baris: **{df.shape[0]}**, Jumlah kolom: **{df.shape[1]}**")
+st.dataframe(df.head(), use_container_width=True)
+
+numeric_cols = df.select_dtypes(include=np.number).columns.tolist()
+if len(numeric_cols) < 2:
+    st.error("Dataset butuh minimal 2 kolom numerik (fitur + skor ujian).")
+    st.stop()
+
+# ----------------------------------------------------------------------------
+# 2. MENENTUKAN STATUS LULUS / TIDAK LULUS
+# ----------------------------------------------------------------------------
+st.header("2. Tentukan Status Kelulusan")
+
+col1, col2 = st.columns(2)
+with col1:
+    label_source = st.selectbox(
+        "Pilih kolom yang menunjukkan skor ujian",
+        numeric_cols,
+        index=numeric_cols.index("ExamScore") if "ExamScore" in numeric_cols else 0,
+    )
+with col2:
+    threshold = st.slider(
+        "Nilai batas kelulusan (KKM)",
+        min_value=int(df[label_source].min()),
+        max_value=int(df[label_source].max()),
+        value=60,
+    )
+
+df["Status"] = np.where(df[label_source] >= threshold, "Lulus", "Tidak Lulus")
+
+c1, c2 = st.columns([1, 2])
+with c1:
+    st.metric("Lulus", int((df["Status"] == "Lulus").sum()))
+    st.metric("Tidak Lulus", int((df["Status"] == "Tidak Lulus").sum()))
+with c2:
+    st.bar_chart(df["Status"].value_counts())
+
+# ----------------------------------------------------------------------------
+# 3. PILIH FITUR
+# ----------------------------------------------------------------------------
+st.header("3. Pilih Fitur untuk Model")
+
+default_features = [c for c in numeric_cols if c != label_source]
+features = st.multiselect(
+    "Fitur yang digunakan untuk memprediksi kelulusan",
+    options=[c for c in numeric_cols if c != label_source],
+    default=default_features,
+)
+
+if len(features) == 0:
+    st.warning("Pilih minimal satu fitur.")
+    st.stop()
+
+# ----------------------------------------------------------------------------
+# 4. TRAINING MODEL
+# ----------------------------------------------------------------------------
+st.header("4. Training Model Decision Tree")
+
+col1, col2, col3 = st.columns(3)
+with col1:
+    test_size = st.slider("Proporsi data uji (%)", 10, 50, 20) / 100
+with col2:
+    max_depth = st.slider("Kedalaman maksimal pohon (max_depth)", 1, 10, 4)
+with col3:
+    random_state = st.number_input("Random state", value=42, step=1)
+
+X = df[features]
+y = df["Status"]
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=test_size, random_state=int(random_state), stratify=y
+)
+
+model = DecisionTreeClassifier(max_depth=max_depth, random_state=int(random_state))
+model.fit(X_train, y_train)
+
+y_pred = model.predict(X_test)
+acc = accuracy_score(y_test, y_pred)
+
+st.success(f"Akurasi model pada data uji: **{acc:.2%}**")
+
+tab1, tab2, tab3 = st.tabs(["Confusion Matrix", "Feature Importance", "Visualisasi Pohon"])
+
+with tab1:
+    cm = confusion_matrix(y_test, y_pred, labels=model.classes_)
+    fig, ax = plt.subplots(figsize=(4, 3))
+    im = ax.imshow(cm, cmap="Blues")
+    ax.set_xticks(range(len(model.classes_)))
+    ax.set_yticks(range(len(model.classes_)))
+    ax.set_xticklabels(model.classes_)
+    ax.set_yticklabels(model.classes_)
+    ax.set_xlabel("Prediksi")
+    ax.set_ylabel("Aktual")
+    for i in range(len(model.classes_)):
+        for j in range(len(model.classes_)):
+            ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
+    st.pyplot(fig)
+    st.text(classification_report(y_test, y_pred))
+
+with tab2:
+    importance = pd.Series(model.feature_importances_, index=features).sort_values(ascending=True)
+    fig2, ax2 = plt.subplots(figsize=(6, max(3, len(features) * 0.35)))
+    ax2.barh(importance.index, importance.values, color="#4C78A8")
+    ax2.set_xlabel("Importance")
+    st.pyplot(fig2)
+
+with tab3:
+    fig3, ax3 = plt.subplots(figsize=(16, 8))
+    plot_tree(
+        model,
+        feature_names=features,
+        class_names=model.classes_,
+        filled=True,
+        rounded=True,
+        fontsize=8,
+        ax=ax3,
+    )
+    st.pyplot(fig3)
+
+# ----------------------------------------------------------------------------
+# 5. PREDIKSI SISWA BARU
+# ----------------------------------------------------------------------------
+st.header("5. Prediksi Siswa Baru")
+st.write("Masukkan data siswa untuk memprediksi status kelulusan.")
+
+with st.form("prediction_form"):
+    input_data = {}
+    cols = st.columns(3)
+    for i, feat in enumerate(features):
+        col = cols[i % 3]
+        unique_vals = sorted(df[feat].dropna().unique().tolist())
+        is_categorical = len(unique_vals) <= 5 and all(float(v).is_integer() for v in unique_vals)
+
+        if is_categorical:
+            # Fitur biner/kategorikal (mis. Gender, Internet, Resources) -> dropdown pilihan pasti
+            options = [int(v) for v in unique_vals]
+            default_idx = options.index(int(df[feat].mode()[0]))
+            input_data[feat] = col.selectbox(
+                f"{feat}  (pilihan: {', '.join(map(str, options))})",
+                options=options,
+                index=default_idx,
+            )
+        else:
+            # Fitur numerik kontinu (mis. StudyHours, Attendance) -> input angka + rentang data
+            min_v = float(df[feat].min())
+            max_v = float(df[feat].max())
+            mean_v = float(df[feat].mean())
+            input_data[feat] = col.number_input(
+                f"{feat}  (rentang: {min_v:g} - {max_v:g})",
+                min_value=min_v,
+                max_value=max_v,
+                value=round(mean_v, 2),
+                help=f"Nilai pada data asli berkisar antara {min_v:g} sampai {max_v:g}",
+            )
+    submitted = st.form_submit_button("Prediksi")
+
+if submitted:
+    input_df = pd.DataFrame([input_data])
+    pred = model.predict(input_df)[0]
+    proba = model.predict_proba(input_df)[0]
+    proba_dict = dict(zip(model.classes_, proba))
+
+    if pred == "Lulus":
+        st.success(f"✅ Prediksi: **{pred}** (probabilitas {proba_dict['Lulus']:.1%})")
+    else:
+        st.error(f"❌ Prediksi: **{pred}** (probabilitas {proba_dict['Tidak Lulus']:.1%})")
